@@ -20,9 +20,17 @@ from pathlib import Path
 
 SCRIPT_DIR = Path(__file__).resolve().parent
 ASSETS_DIR = SCRIPT_DIR
-TRANSCRIPT_DIR = Path.home() / ".claude/projects/-home-monero"
+TRANSCRIPT_BASE = Path.home() / ".claude/projects"
+TRANSCRIPT_DIRS = sorted(TRANSCRIPT_BASE.glob("-*")) if TRANSCRIPT_BASE.is_dir() else []
 WEB_ROOT = Path.home() / "html交互" / "english"
 CST = timezone(timedelta(hours=8))
+
+def _current_project_dir():
+    """Derive the Claude project dir name from $PWD.
+    Claude names project dirs as: -<full-path-with-slashes-replaced-by-dashes>
+    e.g. /home/monero/linux-ops-notes → -home-monero-linux-ops-notes"""
+    cwd = str(Path.cwd().resolve()).lstrip("/")
+    return "-" + cwd.replace("/", "-")
 
 
 def _load_asset(filename):
@@ -191,9 +199,29 @@ def _render_markdown(text):
     lines = text.split("\n")
     out = []
     in_code = False
+    table_rows = []
+
+    def flush_table():
+        nonlocal table_rows
+        if not table_rows:
+            return
+        rows = [r for r in table_rows if not re.match(r'^\|[\s\-:|]+\|$', r)]
+        if len(rows) >= 1:
+            out.append("<table>")
+            cells = [c.strip() for c in rows[0].split("|")[1:-1]]
+            out.append("<thead><tr>" + "".join(f"<th>{_inline_format(c)}</th>" for c in cells) + "</tr></thead>")
+            if len(rows) > 1:
+                out.append("<tbody>")
+                for row in rows[1:]:
+                    cells = [c.strip() for c in row.split("|")[1:-1]]
+                    out.append("<tr>" + "".join(f"<td>{_inline_format(c)}</td>" for c in cells) + "</tr>")
+                out.append("</tbody>")
+            out.append("</table>")
+        table_rows = []
 
     for line in lines:
         if line.strip().startswith("```"):
+            flush_table()
             if in_code:
                 out.append("</code></pre>")
                 in_code = False
@@ -206,12 +234,19 @@ def _render_markdown(text):
             continue
 
         stripped = line.strip()
+        is_table_row = bool(re.match(r'^\|.+', stripped))
+
+        if is_table_row:
+            table_rows.append(stripped)
+            continue
+        elif table_rows:
+            flush_table()
 
         for renderer in (_render_correction_line, _render_vocabulary_line):
             html = renderer(line.rstrip())
             if html:
                 if renderer == _render_correction_line:
-                    corrections.append({})  # placeholder — real data is from JSON blocks
+                    corrections.append({})
                 out.append(html)
                 break
         else:
@@ -231,6 +266,7 @@ def _render_markdown(text):
                 fmt = _inline_format(line)
                 out.append(f"<p>{fmt}</p>" if fmt.strip() else "")
 
+    flush_table()
     if in_code:
         out.append("</code></pre>")
 
@@ -382,27 +418,54 @@ def regenerate_index(web_root):
 
 def list_sessions():
     sessions = []
-    for fp in sorted(TRANSCRIPT_DIR.glob("*.jsonl"), key=os.path.getmtime, reverse=True):
-        sid = fp.stem[:8]
-        mtime = datetime.fromtimestamp(os.path.getmtime(fp)).strftime("%Y-%m-%d %H:%M")
-        sessions.append((sid, mtime, fp.stat().st_size, fp.name))
+    for proj_dir in TRANSCRIPT_DIRS:
+        for fp in sorted(proj_dir.glob("*.jsonl"), key=os.path.getmtime, reverse=True):
+            sid = fp.stem[:8]
+            mtime = datetime.fromtimestamp(os.path.getmtime(fp)).strftime("%Y-%m-%d %H:%M")
+            sessions.append((sid, mtime, fp.stat().st_size, fp.name, proj_dir.name))
+    sessions.sort(key=lambda x: x[1], reverse=True)
     return sessions
 
 
 # ── CLI ────────────────────────────────────────────────────────────
 
+def _find_matching_file(query):
+    """Search all project dirs for a session matching query."""
+    matches = []
+    for proj_dir in TRANSCRIPT_DIRS:
+        for fp in proj_dir.glob("*.jsonl"):
+            if query in fp.name or fp.stem.startswith(query):
+                matches.append(fp)
+    return matches
+
+def _most_recent_in_project(project_dir_name):
+    """Return the most recent jsonl in a specific project dir, or None."""
+    proj_dir = TRANSCRIPT_BASE / project_dir_name
+    if not proj_dir.is_dir():
+        return None
+    files = sorted(proj_dir.glob("*.jsonl"), key=os.path.getmtime, reverse=True)
+    return files[0] if files else None
+
 if __name__ == "__main__":
+    current_project = _current_project_dir()
+
     if len(sys.argv) < 2 or sys.argv[1] in ("-l", "--list"):
+        sessions = list_sessions()
         print("Available sessions:\n")
-        for sid, mtime, size, fname in list_sessions()[:20]:
-            print(f"  {sid}  {mtime}  {size // 1024:>5}K  {fname}")
-        print("\nUsage: export_dialogue.py <session_id>     → publish to web root")
-        print("       export_dialogue.py <session_id> <out.html>")
-        print("       export_dialogue.py -l  (list sessions)")
+        for sid, mtime, size, fname, proj in sessions[:30]:
+            marker = " <-- current project" if proj == current_project else ""
+            print(f"  {sid}  {mtime}  {size // 1024:>5}K  {proj}  {fname}{marker}")
+        if len(sessions) > 30:
+            print(f"  ... and {len(sessions) - 30} more")
+        print(f"\nCurrent project: {current_project}")
+        print("\nUsage: export_dialogue.py              → export latest from current project")
+        print("       export_dialogue.py <session_id> → publish to web root")
+        print("       export_dialogue.py <id> <out.html>")
+        print("       export_dialogue.py -l           (list all sessions)")
         sys.exit(0)
 
     query = sys.argv[1]
-    matches = [f for f in TRANSCRIPT_DIR.glob("*.jsonl") if query in f.name or f.stem.startswith(query)]
+    matches = _find_matching_file(query)
 
     if not matches:
         print(f"No transcript matching '{query}'")

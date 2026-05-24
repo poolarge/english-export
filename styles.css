@@ -38,6 +38,20 @@ body {
 .bubble hr { border: none; border-top: 1px solid #444; margin: 12px 0; }
 .bubble strong { color: #fff; }
 .bubble a { color: #93c5fd; }
+.bubble table {
+  width: 100%; border-collapse: collapse; margin: 10px 0; font-size: 0.88rem;
+}
+.bubble th {
+  text-align: left; padding: 8px 12px;
+  border-bottom: 2px solid #444; color: #94a3b8;
+  font-weight: 600; font-size: 0.78rem;
+  text-transform: uppercase; letter-spacing: 0.04em;
+}
+.bubble td {
+  padding: 7px 12px; border-bottom: 1px solid #2a2a40;
+  vertical-align: top;
+}
+.bubble tr:last-child td { border-bottom: none; }
 .footer {
   text-align: center; font-size: 0.75rem; color: #555; margin-top: 48px;
   padding-top: 16px; border-top: 1px solid #333;
